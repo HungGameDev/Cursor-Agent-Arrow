@@ -5,3 +5,9 @@ git commit -m "first commit"
 git branch -M main
 git remote add origin https://github.com/HungGameDev/Cursor-Agent-Arrow.git
 git push -u origin main
+
+// Use after clone main repo
+git submodule update --init --recursive
+//Update submodule on main repo
+git submodule update --remote --merge
+
