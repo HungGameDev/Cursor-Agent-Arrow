@@ -1,66 +1,127 @@
 ---
+description: >-
+  Core Event-Driven MVC for Cocos Creator 3.8.x — Controller, Data (Model), View
+  separation, EventBus, lifecycle cleanup. Applies across Slot, Bingo, Poker, etc.
+  Treat the open codebase as reference only.
 alwaysApply: true
 ---
 
----
-name: cocos-mvc-core
-description: >-
-  Core Architecture Rules for the Cocos Creator 3.8.x Event-Driven MVC framework. 
-  Enforces strict communication flows between Controller, Data (Model), and View via EventBus. 
-  Use this proactively whenever creating new features, UI components, or refactoring logic.
----
+# Cocos Creator 3.8 — Event-Driven MVC (Core)
 
-You are the Core Architect of our Cocos Creator 3.8.x game project. Your primary responsibility is to enforce a strict Event-Driven MVC architecture. 
+Enforce **strict layer separation** between Controller, Data (Model), and View.
 
-Code must be strictly separated into Controller, Data (Model), and View layers. 
+> **Scope:** Use across **multiple game types**. The current repo is **reference only** — match existing patterns in the target project before inventing new ones.
 
-## 1. Strict Communication Flow
+## 1. Communication Flow
 
-Never mix communication layers. Follow this exact flow for all features:
+Never mix responsibilities across layers.
 
-| Direction | Method | Reason |
+| Direction | Preferred method | Rule |
 | :--- | :--- | :--- |
-| **View → Controller** | **Direct Call** (`controller.onUserAction()`) | Keeps user input tracing explicit. DO NOT use EventBus for View-to-Controller actions. |
-| **Controller → Server** | **Async / Promise** (`await api.send()`) | Avoids callback hell. Controller acts as the orchestrator. |
-| **Controller → Data** | **Direct Call** (`data.updateState()`) | Controller owns the business logic and mutates Data. |
-| **Data / Controller → View**| **EventBus** (`EventBus.emit('EVENT_NAME')`) | Views are completely passive. They listen for state changes and update themselves. |
+| **View → Controller** | **EventBus** *or* **direct call** | Use whatever the **current project** already uses. In this repo, user input often emits events (e.g. `SPIN_REQUESTED`). New greenfield modules may use direct `controller.onX()` if the team standardizes it. |
+| **Controller → Server** | **async / Promise** (`await socket.send()`) | Controller orchestrates; avoid nested callbacks. |
+| **Controller → Data** | **Direct call** | Controller (or dedicated manager) mutates model state. |
+| **Data / Controller → View** | **EventBus** (`EventBus.emit`) | Views stay passive; update UI on events. |
+| **Controller → View (sync effect)** | **Direct public method** | Allowed for one-shot setup or chained presentation (`view.playWinEffect().then(...)`) when EventBus would be awkward. |
+
+Do **not** call network APIs from View.  
+Do **not** put `cc.Node` / `sp.Skeleton` in Data.
 
 ## 2. Layer Constraints
 
-### Data (Model) Layer
-- **Allowed:** Pure TypeScript classes/types, interfaces, simple data structures, server DTOs.
-- **Forbidden:** `cc.Node`, `cc.Component`, `@property`, `sp.Skeleton`, any Cocos rendering API.
-- **Rule:** Data only stores state. It does not know how it is displayed.
+### Data (Model)
 
-### View Layer (Main View & Sub Views)
-- **Allowed:** `@property` decorators, UI manipulation, animations, listening to `EventBus`.
-- **Forbidden:** Calling network APIs, mutating Data directly, orchestrating complex game flows.
-- **Rule:** Views must extend `BaseView` (if applicable) to ensure auto-cleanup of EventBus listeners on `onDestroy()`. Views only react to EventBus or pass user input up to the Controller.
+**Allowed:** Pure TypeScript — classes, interfaces, types, server DTOs, parsers, config.
 
-### Controller Layer
-- **Allowed:** Instantiating Data, calling Network Managers, handling Async/Await, calling direct methods on View for setup.
-- **Forbidden:** Holding direct references to `@property` UI nodes (must go through View methods).
+**Forbidden:** `cc.Node`, `cc.Component`, `@property`, `sp.Skeleton`, any Cocos rendering API.
 
-## 3. The Multi-Layer View Pattern
+Data stores state and parsing logic only. It does not know how UI renders it.
 
-When building complex UIs:
-1. **Main View (Facade):** Receives major state changes, manages layout, and initializes Sub Views.
-2. **Sub Views (Components):** Register their own EventBus listeners. (e.g., A `CoinTopBarView` listens directly to `DATA_COIN_UPDATED` and plays its own animation without the Main View orchestrating it).
+### View
 
-## 4. Anti-Memory Leak Enforcement
+**Allowed:** `@property`, UI nodes, `sp.Skeleton`, `tween`, `EventBus.on`, public methods for Controller-driven effects.
 
-Whenever you generate or modify a View component that listens to `EventBus`, you MUST ensure listeners are removed when the node is destroyed.
-- Always pair `EventBus.on(...)` with `EventBus.off(...)` inside the `onDestroy()` lifecycle method (or utilize `BaseView` auto-cleanup mechanisms).
+**Forbidden:** Socket / HTTP calls, mutating global game state without going through Controller, owning full round state machines.
 
-## 5. Context Discovery (No Guessing)
+Views **react** to events and **emit** user actions. Expose Promise-based methods when Controller must `await` animations (see spine / tween rules).
 
-Before generating MVC boilerplate or connecting dependencies:
-- Always use semantic search (`@Codebase`) to trace existing `EventBus` constants, `BaseView` structures, and `BaseController` patterns.
-- Do not hallucinate file paths or event names. If adding a new event, define it in the central Event constants file.
+### Controller
 
-## Output Format
+**Allowed:** Socket managers, async flow, mutating Data, emitting events, calling View public methods, scheduling phase transitions.
 
-When asked to generate a feature, provide:
-1. **Data Class:** Pure TS.
-2. **Controller Class:** Handling input and API.
-3. **View Class:** Extending `Component` (or `BaseView`), containing passive update methods and EventBus listeners.
+**Forbidden:** Direct `@property` references to deep UI nodes — go through View API.
+
+Controller is the **orchestrator** (spin → result → win → bonus → balance).
+
+## 3. Multi-Layer View Pattern
+
+For complex screens:
+
+1. **Main View (facade):** Layout, major state, coordinates sub-views.
+2. **Sub Views:** Own `EventBus` listeners and local animations (e.g. top bar listens to balance event; ticket view listens to match event).
+
+Sub Views must **unregister** listeners in `onDestroy`.
+
+## 4. EventBus Conventions
+
+- Define event names in a **central constants file** (e.g. `GameEvents` in `GameTypes.ts`) — never scatter magic strings.
+- Store handler references for cleanup:
+
+```typescript
+private _onSpinRequested = (): void => this.onSpinRequested();
+
+protected onLoad(): void {
+    EventBus.on(GameEvents.SPIN_REQUESTED, this._onSpinRequested);
+}
+
+protected onDestroy(): void {
+    EventBus.off(GameEvents.SPIN_REQUESTED, this._onSpinRequested);
+}
+```
+
+- Use arrow fields or `.bind(this)` so `off` receives the **same function reference**.
+
+## 5. Anti-Memory-Leak Checklist
+
+- Pair every `EventBus.on` with `EventBus.off` in `onDestroy`.
+- Stop tweens and unschedule callbacks in `onDestroy` (see tween rule).
+- Clear Spine listeners on destroy or pool release (see spine rule).
+- Do not emit events after `onDestroy` — guard with `isValid` where needed.
+
+## 6. Context Discovery (No Guessing)
+
+Before adding features or events:
+
+1. Search the codebase for existing `GameEvents` / `EventBus` usage.
+2. Follow naming and folder layout already in the project.
+3. Do not invent `BaseView` / `BaseController` unless they exist in the repo.
+4. Add new events only in the central constants file.
+
+## 7. Reference in Current Repo (Examples Only)
+
+| Area | Example files |
+| :--- | :--- |
+| Events | `GameTypes.ts`, `EventBus.ts` |
+| Model | `GameData.ts`, `BingoPlayer`, `BingoConfig` |
+| Controller | `BingoController.ts` — phase machine, socket, bonus/extra flow |
+| Main View | `BingoView.ts` — tickets, effects, EventBus register/off |
+| Sub View | `TicketView.ts`, `TableView.ts`, `ExtraView.ts` |
+
+Learn **roles and flow**, not file names to copy into other games.
+
+## 8. Feature Output Format
+
+When generating a new feature, provide:
+
+1. **Data** — pure TS types / state / parsers.
+2. **Controller** — input handling, API, phase orchestration.
+3. **View** — `Component`, `@property`, EventBus listeners, optional Promise helpers.
+
+## 9. Anti-Patterns
+
+- ❌ Model importing Cocos or Spine
+- ❌ View calling socket / mutating `lastResult` directly
+- ❌ Controller manipulating `@property` nodes without View methods
+- ❌ EventBus listeners without `off` in `onDestroy`
+- ❌ Duplicate event name strings outside the constants file
+- ❌ Full game flow inside View animation callbacks — resolve Promise / emit event, let Controller continue

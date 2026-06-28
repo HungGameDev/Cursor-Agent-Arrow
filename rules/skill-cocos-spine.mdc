@@ -1,0 +1,180 @@
+---
+description: >-
+  Cocos Creator 3.8.x sp.Skeleton — typed anim names, safe listeners,
+  Promise-based View wrappers, lifecycle cleanup. Applies across Slot, Bingo,
+  Poker, etc. Treat the open codebase as reference only.
+globs: ["*View.ts", "*Spine*.ts", "*Anim*.ts", "*Effect*.ts"]
+alwaysApply: false
+---
+
+# Cocos Creator 3.8 — Spine (`sp.Skeleton`)
+
+Apply when writing or reviewing Spine animation code in **View** or **effect** components.
+
+> **Scope:** Use across **multiple game types** (Slot, Bingo, Poker, etc.). The current repo is **reference only** — do not copy file paths, class names, or animation strings verbatim.
+
+## 1. Architecture (MVC)
+
+- Keep `sp.Skeleton` references and playback logic in the **View** layer only.
+- **Never** import or drive `sp.Skeleton` from Model / pure data classes.
+- Expose **Promise-based** public methods on View when a **Controller** must `await` completion (spin flow, bonus, win presentation).
+- Do **not** put game-flow branching inside Spine callbacks — resolve the Promise, then let the Controller decide the next step.
+
+## 2. Typed Animation Names
+
+**Never** scatter raw animation strings inside logic.
+
+Define a `const` map or enum at file top or in a shared config:
+
+```typescript
+const ANIM = {
+    IDLE: 'idle',
+    WIN: 'win_loop',
+    TRANSITION: 'transition_in',
+} as const;
+
+type AnimName = (typeof ANIM)[keyof typeof ANIM];
+```
+
+Map business states to anim names in one place (e.g. `winType → ANIM.WIN`).
+
+```typescript
+// ❌ WRONG — magic string in logic
+this.spine.setAnimation(0, 'idle', true);
+
+// ✅ RIGHT
+this.spine.setAnimation(0, ANIM.IDLE, true);
+```
+
+## 3. Safe Playback Helpers
+
+Prefer project utilities when they exist (e.g. `Utils.setAnimation`, `Utils.playTransitionAnim`). If none exist, follow these rules:
+
+### 3.1 Guard Before Play
+
+- Null-check the `sp.Skeleton` and `node.isValid`.
+- Verify the animation name is non-empty.
+- Wrap `setAnimation` in try/catch or check return value — missing clips must not crash the game.
+
+### 3.2 Transition → Idle Pattern
+
+For one-shot intro then loop:
+
+```typescript
+playTransition(skeleton: sp.Skeleton, transition: AnimName, idle: AnimName, onDone?: () => void): void {
+    skeleton.setCompleteListener(() => {
+        skeleton.setCompleteListener(() => {}); // clear — prevents double-fire
+        skeleton.setAnimation(0, idle, true);
+        onDone?.();
+    });
+    skeleton.setAnimation(0, transition, false);
+}
+```
+
+Use `addAnimation` on track 0 when queuing after the current clip without replacing the listener mid-chain.
+
+### 3.3 Duration for Scheduling
+
+When chaining UI with `scheduleOnce` or tween delays, read duration from `setAnimation` return value (`TrackEntry.animation.duration`) — do not hardcode timings unless documented.
+
+## 4. Promise-Based View API (Controller-Friendly)
+
+Wrap one-shot animations so Controllers can await without callback hell:
+
+```typescript
+playAnimOnce(skeleton: sp.Skeleton, anim: AnimName): Promise<void> {
+    return new Promise((resolve) => {
+        if (!skeleton?.node?.isValid) {
+            resolve();
+            return;
+        }
+        skeleton.setCompleteListener(() => {
+            skeleton.setCompleteListener(() => {});
+            resolve();
+        });
+        skeleton.setAnimation(0, anim, false);
+    });
+}
+```
+
+- Resolve immediately when skeleton is missing or invalid.
+- Always clear `setCompleteListener` inside the handler before resolving.
+- For loops, expose `playAnimLoop()` separately — do not return a Promise that never resolves.
+
+## 5. Listener & Memory Safety
+
+| Rule | Action |
+| :--- | :--- |
+| **One-shot complete** | Clear listener in the callback: `setCompleteListener(() => {})` |
+| **Before replacing anim** | Clear or overwrite listener when starting a new sequence |
+| **`onDestroy`** | Clear `setCompleteListener(null)` and `setEventListener(null)` on owned skeletons |
+| **Pooled nodes** | Clear animation + listeners inside `IPoolable.resetState()` (see pool rule) |
+| **Re-entrancy** | Guard with a flag or cancel pending Promise if the View is interrupted (skip, turbo, scene change) |
+
+```typescript
+// ✅ Reset pooled / recycled spine
+resetState(): void {
+    const sk = this.getComponent(sp.Skeleton);
+    if (!sk) return;
+    sk.setCompleteListener(() => {});
+    sk.setEventListener(() => {});
+    sk.clearAnimation();
+    sk.node.active = false;
+}
+```
+
+## 6. Spine Events (Optional)
+
+Use `setEventListener` for frame-synced SFX or VFX — not for flow control.
+
+```typescript
+skeleton.setEventListener((entry, event) => {
+    if (event.data.name === 'hit') {
+        EventBus.emit(GameEvents.AUDIO_PLAY_SFX, { key: SoundEvents.SFX_HIT });
+    }
+});
+```
+
+Clear the event listener when the sequence ends or in `onDestroy`.
+
+## 7. Multi-Track & Layering (When Needed)
+
+- Track **0**: main body animation.
+- Track **1+**: additive overlays (glow, face, hand) — use only when the Spine export supports multiple tracks.
+- Do not stack conflicting `setAnimation` calls on the same track without clearing first.
+
+## 8. `timeScale`
+
+- Reset `skeleton.timeScale = 1` after speed-up tricks (turbo, skip).
+- Prefer tuning duration via `timeScale` over fake `scheduleOnce` delays when compressing anim length.
+
+## 9. Game-Type Examples (Patterns Only)
+
+| Game | Typical Spine use |
+| :--- | :--- |
+| **Slot** | Symbol win, reel frame, big-win banner, scatter trigger |
+| **Bingo** | Ball cup, ticket win (double line / bonus), extra-phase medal |
+| **Poker** | Dealer idle, chip splash, card reveal |
+
+Each game maps its own `ANIM` constants — do not share animation names across unrelated prefabs.
+
+## 10. Reference in Current Repo (Examples Only)
+
+| File | Pattern |
+| :--- | :--- |
+| `Utils.ts` | `setAnimation`, `addAnimation`, `playTransitionAnim`, `stopSpineAnimation` |
+| `TableView.ts` | `STATES_ANIM_*` const maps + transition idle loops |
+| `BingoView.ts` | Multi-skeleton win effects + `setCompleteListener` callback chain |
+| `BallEffect.ts` | Pooled burst VFX — clear `animation` before recycle |
+| `MainBottomView.ts` | Button state machine via Spine + complete listener |
+
+Learn the **pattern**, not the exact animation names.
+
+## 11. Anti-Patterns
+
+- ❌ Hardcoded animation strings in Controller or Model
+- ❌ `setCompleteListener` without ever clearing — leaks and duplicate callbacks
+- ❌ `await` inside `setCompleteListener` without interrupt/skip handling
+- ❌ `setAnimation` on destroyed or pooled nodes without `isValid` check
+- ❌ Drive round state machine entirely inside Spine callbacks
+- ❌ Assume every skeleton in the repo follows this rule — fix violations when you touch the file

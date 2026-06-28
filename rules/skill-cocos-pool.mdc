@@ -1,0 +1,136 @@
+---
+description: >-
+  Cocos Creator 3.8.x object reuse — cc.NodePool, fixed arrays, IPoolable reset.
+  Applies across game types (Slot, Bingo, Poker, etc.). Treat the open codebase
+  as reference only; do not copy file paths or class names verbatim.
+globs: ["*Controller.ts", "*Manager.ts", "*View.ts", "*Pool*.ts"]
+alwaysApply: false
+---
+
+# Cocos Creator 3.8 — Object Reuse & NodePool
+
+Apply this rule when spawning **many identical UI or game objects** (symbols, chips, cards, balls, list rows, floating text, VFX bursts).
+
+> **Scope:** Use across **multiple game types** (Slot, Bingo, Poker, etc.). The current repo is **reference only** — do not mandate 1:1 file or class copies.
+
+## 1. Hot Path vs Initialization
+
+| Context | `instantiate()` / `destroy()` |
+| :--- | :--- |
+| **`onLoad()` / `start()` / one-time setup** | ✅ Allowed — pre-warm pool or fixed array |
+| **`update(dt)`, scroll tick, spin loop, deal animation loop** | ❌ Forbidden — reuse only |
+
+## 2. Pick a Reuse Strategy (Do Not Force One Pattern)
+
+| Scenario | Pattern | Game examples |
+| :--- | :--- | :--- |
+| **Fixed max count, known upfront** | Fixed array + reset method | Slot reels, bingo balls on table, poker seat slots |
+| **Variable count / burst / scroll** | `cc.NodePool` + pre-warm | Slot win VFX, poker chip fly, virtual lists, floating text |
+| **Rare spawn, few nodes** | One-time instantiate at init may be enough | Popups, static HUD — pool optional |
+
+Do **not** refactor to `NodePool` when a fixed reuse array is already clear and sufficient.
+
+## 3. Standard NodePool Pattern
+
+Use when count is **unbounded** or you need burst spawning. Always fall back to `instantiate` when the pool is empty.
+
+Define reset logic on the **View component** via `IPoolable` — keep the pool class dumb.
+
+```typescript
+import { Node, NodePool, Prefab, instantiate, Component } from 'cc';
+
+/** Implement on pooled View components (symbol, chip, list row, etc.). */
+export interface IPoolable {
+    resetState(): void;
+}
+
+export class GenericPool {
+    private _pool = new NodePool();
+
+    constructor(private _prefab: Prefab, initialCount = 10) {
+        for (let i = 0; i < initialCount; i++) {
+            this._pool.put(instantiate(this._prefab));
+        }
+    }
+
+    acquire(): Node {
+        return this._pool.size() > 0 ? this._pool.get()! : instantiate(this._prefab);
+    }
+
+    release(node: Node): void {
+        // Delegate reset to the View component (IPoolable)
+        const view = node.getComponent('IPoolable') as IPoolable | null;
+        if (view?.resetState) {
+            view.resetState();
+        }
+        node.removeFromParent(); // Required in Cocos 3.8 — detach from scene graph
+        this._pool.put(node);
+    }
+
+    clear(): void {
+        this._pool.clear();
+    }
+}
+```
+
+Prefer a typed base `Component` implementing `IPoolable` over string lookup when the project already has one.
+
+**Optional:** `new NodePool((node) => { ... })` — call `resetState()` inside the pool handler on every `put`.
+
+## 4. State Reset Checklist (`IPoolable.resetState`)
+
+Implement **all** relevant resets inside `resetState()` on the View — avoid central switch statements in the pool.
+
+- Call `Tween.stopAllByTarget(node)` (and child targets such as `UIOpacity` if tweened separately)
+- Clear `sp.Skeleton` animation and `setCompleteListener(null)`
+- Reset dynamic `Label.string`
+- Restore default transform: scale, angle, opacity
+- Set `node.active = false` when the pool sleeps hidden nodes
+- Unregister or clear listeners on child nodes
+
+**By game type (examples):**
+- **Slot:** symbol sprite, blur, highlight frame
+- **Bingo:** ball number, mark overlay
+- **Poker:** card face, chip stack label
+
+## 5. Fixed-Array Reuse (Bounded Max)
+
+When max count is fixed, **NodePool is not required**:
+
+```typescript
+// Init once
+for (let i = 0; i < MAX_COUNT; i++) {
+    const node = instantiate(prefab);
+    container.addChild(node);
+    this._items.push(node.getComponent(ItemView)!);
+}
+
+// Hot path — reset and reuse only
+this._items[i].reset(data);
+```
+
+Expose `reset()` / `clear()` on the component; keep it separate from `onLoad`.
+
+## 6. Lifecycle & Safety
+
+- Call `pool.clear()` in the owner `Component` / `Manager` `onDestroy()`.
+- Drop all references to a node after `release()` — ownership transfers to the pool.
+- Pre-warm a sensible count (e.g. 10–20) to avoid first-spawn GC spikes; tune per game.
+
+## 7. Reference in Current Repo (Examples Only)
+
+| File | Pattern | Notes |
+| :--- | :--- | :--- |
+| `ListView.ts` | NodePool + pre-warm + scroll recycle | Good list pattern |
+| `BallEffect.ts` | NodePool burst VFX | Resets Spine/scale; consider `IPoolable` + stop tweens |
+| `TableView.ts` | Fixed array (30 balls) | Bounded reuse — not NodePool |
+
+Learn the **pattern**, not the file layout.
+
+## 8. Anti-Patterns
+
+- ❌ `instantiate` / `destroy` inside spin, scroll, or deal loops
+- ❌ `put` a node while tweens, listeners, or Spine are still running
+- ❌ Force NodePool everywhere when a fixed array is simpler
+- ❌ Assume every file in the repo already pools correctly — review case by case
+- ❌ Put game-specific reset logic inside the generic pool class — use `IPoolable`

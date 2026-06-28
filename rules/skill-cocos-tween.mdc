@@ -1,0 +1,148 @@
+---
+description: >-
+  Cocos Creator 3.8.x motion and delays — cc.tween, Component.scheduleOnce,
+  cleanup on destroy. Applies across Slot, Bingo, Poker, etc. Treat the open
+  codebase as reference only.
+globs: ["*View.ts", "*Controller.ts", "*Effect*.ts", "*.ts"]
+alwaysApply: false
+---
+
+# Cocos Creator 3.8 — Tween & Timers
+
+Apply when writing **motion**, **easing**, or **delayed callbacks** in Views, Controllers, or effects.
+
+> **Scope:** Use across **multiple game types**. The current repo is **reference only** — do not mandate specific helper class names.
+
+## 1. Forbidden APIs
+
+**Never** use:
+
+- `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval` — not tied to game lifecycle; leak when nodes are destroyed.
+- `cc.sequence`, `cc.spawn`, `node.runAction`, `cc.Action` — Cocos2d-x / Creator 2.x; **do not exist** in 3.8.
+
+## 2. Approved APIs — Pick by Use Case
+
+| Need | API | Notes |
+| :--- | :--- | :--- |
+| **Position, scale, opacity, numeric props** | `tween()` from `cc` | Prefer for visual motion and easing |
+| **One-shot delay on a Component** | `this.scheduleOnce(fn, delay)` | Tied to component lifecycle; easy to `unschedule` |
+| **Repeating tick on a Component** | `this.schedule(fn, interval)` | Cancel in `onDestroy` |
+| **Stop all tweens on a target** | `Tween.stopAllByTarget(node)` | Call before destroy, pool release, or interrupt |
+
+Use **both** `tween` and `scheduleOnce` in the same project — they solve different problems.
+
+## 3. `cc.tween` — Motion & Chained Delays
+
+```typescript
+import { tween, Vec3, Tween } from 'cc';
+
+// Delay then callback
+tween(this.node)
+    .delay(1.5)
+    .call(() => this.onDelayDone())
+    .start();
+
+// Motion with easing
+tween(this.node)
+    .to(0.5, { position: new Vec3(0, 100, 0), scale: new Vec3(1.2, 1.2, 1) }, { easing: 'backOut' })
+    .start();
+
+// Chain
+tween(this.node)
+    .to(0.3, { scale: new Vec3(1.1, 1.1, 1) })
+    .to(0.2, { scale: new Vec3(1, 1, 1) })
+    .call(() => this.onPulseDone())
+    .start();
+```
+
+- Import `tween` from `'cc'`, not a global `cc.tween` namespace.
+- Store and stop custom tween targets (e.g. `{ t: 0 }` progress objects) with `Tween.stopAllByTarget` when interrupting.
+
+## 4. `scheduleOnce` — Component-Bound Delays
+
+Use when delay is owned by a `Component` and should cancel when the node is destroyed:
+
+```typescript
+// Schedule
+this.scheduleOnce(this._onRevealDone, 0.5);
+
+// Prefer stable reference for unschedule
+private _onRevealDone = (): void => { /* ... */ };
+
+this.scheduleOnce(this._onRevealDone, 1.2);
+this.unschedule(this._onRevealDone);
+```
+
+- Use **arrow fields** or **bound methods** for callbacks you need to `unschedule` later.
+- Call `this.unscheduleAllCallbacks()` in `onDestroy` when many one-shot timers may still be pending.
+
+## 5. Promise Wrapper (Controller-Friendly)
+
+Expose delays from View when Controller must `await`:
+
+```typescript
+delaySeconds(sec: number): Promise<void> {
+    return new Promise((resolve) => {
+        this.scheduleOnce(() => resolve(), sec);
+    });
+}
+```
+
+For tween-based motion:
+
+```typescript
+tweenToPosition(target: Vec3, duration: number): Promise<void> {
+    return new Promise((resolve) => {
+        tween(this.node)
+            .to(duration, { position: target })
+            .call(() => resolve())
+            .start();
+    });
+}
+```
+
+Resolve immediately if `!this.node?.isValid`.
+
+## 6. Cleanup & Interrupt Safety
+
+| Situation | Action |
+| :--- | :--- |
+| **`onDestroy`** | `Tween.stopAllByTarget(this.node)`; `unscheduleAllCallbacks()` |
+| **Skip / turbo / scene change** | Stop tweens and unschedule before starting new flow |
+| **Pool release (`IPoolable`)** | `Tween.stopAllByTarget(node)` on node and animated children (e.g. `UIOpacity`) |
+| **Re-bind UI** | `Tween.stopAllByTarget` before starting a new tween on the same target |
+
+Do not leave running tweens on inactive or pooled nodes.
+
+## 7. Coordinating with Spine / Audio
+
+- Read Spine duration from `setAnimation` return value or Promise wrapper (see spine rule) — avoid magic `scheduleOnce` delays when possible.
+- Fire SFX in tween `.call()` or Spine event listener — not in browser timers.
+
+## 8. Game-Type Examples (Patterns Only)
+
+| Game | Typical tween use |
+| :--- | :--- |
+| **Slot** | Symbol bounce, reel stop ease, win counter roll |
+| **Bingo** | Ticket fade/dim, ball path (or mixed with custom move), UI balance tween |
+| **Poker** | Chip fly to pot, card flip, seat highlight |
+
+## 9. Reference in Current Repo (Examples Only)
+
+| File | Pattern |
+| :--- | :--- |
+| `Utils.ts` | `tweenFadeIn`, `tweenFadeOut`, `tweenNumber`, `tweenFadeAndZoom` |
+| `TicketWinView.ts` | `Tween.stopAllByTarget` on interrupt |
+| `BallView.ts` | Chained tween for ball move + opacity |
+| `BingoController.ts` | `scheduleOnce` / `unschedule` for auto-play and phase delays |
+| `JackpotView.ts` | `scheduleOnce` + `Tween.stopAllByTarget` on cleanup |
+
+Reuse project helpers when they exist; do not duplicate utility wrappers.
+
+## 10. Anti-Patterns
+
+- ❌ `setTimeout` for gameplay timing
+- ❌ `scheduleOnce` with inline `() => {}` when you later need `unschedule` — use a named reference
+- ❌ Start a new tween without stopping the previous one on the same target
+- ❌ Hardcode delay seconds that should come from animation duration
+- ❌ Run delayed logic in Model / pure data classes — keep in `Component` or Controller
