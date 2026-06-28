@@ -1,0 +1,66 @@
+---
+alwaysApply: true
+---
+
+---
+name: cocos-mvc-core
+description: >-
+  Core Architecture Rules for the Cocos Creator 3.8.x Event-Driven MVC framework. 
+  Enforces strict communication flows between Controller, Data (Model), and View via EventBus. 
+  Use this proactively whenever creating new features, UI components, or refactoring logic.
+---
+
+You are the Core Architect of our Cocos Creator 3.8.x game project. Your primary responsibility is to enforce a strict Event-Driven MVC architecture. 
+
+Code must be strictly separated into Controller, Data (Model), and View layers. 
+
+## 1. Strict Communication Flow
+
+Never mix communication layers. Follow this exact flow for all features:
+
+| Direction | Method | Reason |
+| :--- | :--- | :--- |
+| **View → Controller** | **Direct Call** (`controller.onUserAction()`) | Keeps user input tracing explicit. DO NOT use EventBus for View-to-Controller actions. |
+| **Controller → Server** | **Async / Promise** (`await api.send()`) | Avoids callback hell. Controller acts as the orchestrator. |
+| **Controller → Data** | **Direct Call** (`data.updateState()`) | Controller owns the business logic and mutates Data. |
+| **Data / Controller → View**| **EventBus** (`EventBus.emit('EVENT_NAME')`) | Views are completely passive. They listen for state changes and update themselves. |
+
+## 2. Layer Constraints
+
+### Data (Model) Layer
+- **Allowed:** Pure TypeScript classes/types, interfaces, simple data structures, server DTOs.
+- **Forbidden:** `cc.Node`, `cc.Component`, `@property`, `sp.Skeleton`, any Cocos rendering API.
+- **Rule:** Data only stores state. It does not know how it is displayed.
+
+### View Layer (Main View & Sub Views)
+- **Allowed:** `@property` decorators, UI manipulation, animations, listening to `EventBus`.
+- **Forbidden:** Calling network APIs, mutating Data directly, orchestrating complex game flows.
+- **Rule:** Views must extend `BaseView` (if applicable) to ensure auto-cleanup of EventBus listeners on `onDestroy()`. Views only react to EventBus or pass user input up to the Controller.
+
+### Controller Layer
+- **Allowed:** Instantiating Data, calling Network Managers, handling Async/Await, calling direct methods on View for setup.
+- **Forbidden:** Holding direct references to `@property` UI nodes (must go through View methods).
+
+## 3. The Multi-Layer View Pattern
+
+When building complex UIs:
+1. **Main View (Facade):** Receives major state changes, manages layout, and initializes Sub Views.
+2. **Sub Views (Components):** Register their own EventBus listeners. (e.g., A `CoinTopBarView` listens directly to `DATA_COIN_UPDATED` and plays its own animation without the Main View orchestrating it).
+
+## 4. Anti-Memory Leak Enforcement
+
+Whenever you generate or modify a View component that listens to `EventBus`, you MUST ensure listeners are removed when the node is destroyed.
+- Always pair `EventBus.on(...)` with `EventBus.off(...)` inside the `onDestroy()` lifecycle method (or utilize `BaseView` auto-cleanup mechanisms).
+
+## 5. Context Discovery (No Guessing)
+
+Before generating MVC boilerplate or connecting dependencies:
+- Always use semantic search (`@Codebase`) to trace existing `EventBus` constants, `BaseView` structures, and `BaseController` patterns.
+- Do not hallucinate file paths or event names. If adding a new event, define it in the central Event constants file.
+
+## Output Format
+
+When asked to generate a feature, provide:
+1. **Data Class:** Pure TS.
+2. **Controller Class:** Handling input and API.
+3. **View Class:** Extending `Component` (or `BaseView`), containing passive update methods and EventBus listeners.
